@@ -3,7 +3,7 @@
 require "prism"
 
 module Tla
-  Method = Struct.new(:name, :node, :line, :public, :signature)
+  Method = Struct.new(:name, :node, :line, :public, :signature, :marked)
 
   # Finds the state, the methods and the constants of a Ruby file.
   # The model is the single class in the file, or the top level if there is no class.
@@ -28,6 +28,28 @@ module Tla
       @ivars = []
       read(model(result.value.statements))
       @constructor = @methods.delete(:initialize)
+    end
+
+    # With an `# @invariant` comment in the file, only the methods with that comment are invariants.
+    def invariants
+      marked = methods.values.select(&:marked)
+      marked.any? ? marked : methods.values.select { |m| m.public && m.name.end_with?("?") }
+    end
+
+    def only_reads?(method, seen = [])
+      return true if seen.include?(method.name)
+
+      nodes = [method.node.body]
+      while (node = nodes.pop)
+        nodes.concat(node.compact_child_nodes)
+        return false if node.class.name.match?(/InstanceVariable\w*(Write|Target)Node|Index\w+WriteNode/)
+        next unless node.is_a?(Prism::CallNode)
+        return false if node.name.end_with?("!") && node.name != :! || [:[]=, *Methods::MUTATORS].include?(node.name)
+
+        own = methods[node.name] if node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+        return false if own && !only_reads?(own, [*seen, method.name])
+      end
+      true
     end
 
     private
@@ -99,12 +121,13 @@ module Tla
     def add(node, public)
       fail!("def self.#{node.name} is not supported", node) if node.receiver
       line = node.location.start_line
-      @methods[node.name] = Method.new(node.name, node, line, public, signature(line))
+      @methods[node.name] = Method.new(node.name, node, line, public, signature(line), comments(line).any? { |l| l.match?(/#\s*@invariant\b/) })
     end
 
+    def comments(line) = @lines[0...(line - 1)].reverse.take_while { |l| l.match?(/^\s*#/) }
+
     def signature(line)
-      comments = @lines[0...(line - 1)].reverse.take_while { |l| l.match?(/^\s*#/) }
-      comments.filter_map { |l| l[/^\s*#:\s*(.+?)\s*$/, 1] }.first
+      comments(line).filter_map { |l| l[/^\s*#:\s*(.+?)\s*$/, 1] }.first
     end
 
     def collect_ivars(node)

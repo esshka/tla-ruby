@@ -42,6 +42,8 @@ FAIL. small? (examples/counter.rb:7) is false after these steps:
 | Public method with a `?` name and no parameters | An invariant. It must be true in each state. |
 | Private method | A helper. |
 
+If your class has `?` methods that are not rules, such as `verified?`, put `# @invariant` above the methods that are rules. Then only those methods are invariants.
+
 A call that returns and changes nothing is not a step. So an early `return` says when an action can run.
 
 Put one class in a file, or use no class. An action with parameters needs an [RBS](https://github.com/ruby/rbs) comment:
@@ -71,12 +73,20 @@ A pass is only for these values.
 tla FILE.rb                    check a Ruby file
 tla FILE.rb --tla              print the TLA+ module
 tla FILE.rb --out DIR          also write the .tla and .cfg files, for use with TLC
+tla FILE.rb --all              do not stop at the first broken invariant
+tla FILE.rb --json             print the result as JSON
 tla FILE.rb --deadlock         fail if a state has no next step
 tla FILE.rb --max-states N     stop after N states
 tla FILE.tla                   check a TLA+ spec. It reads FILE.cfg
 ```
 
 Exit status: 0 no error, 12 invariant is false, 11 deadlock, 75 runtime error such as a call on `nil`, 2 stopped before the end, 1 bad input.
+
+If an action never runs, the tool prints a note. The check says nothing about that action, so correct the model.
+
+## Use with an AI agent
+
+`skills/tla-ruby/SKILL.md` tells an agent how to make a model from existing code, how to test the model, and how to repeat a finding on the real code.
 
 ## Limits
 

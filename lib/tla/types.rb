@@ -106,7 +106,8 @@ module Tla
       when RBS::Types::Union then union(node.types.map(&sub))
       when RBS::Types::Tuple
         parts = node.types.map(&sub)
-        raise Unsupported, "write a tuple type with two or more parts" if parts.size < 2
+        return [seq(NONE), "{<<>>}"] if parts.empty?
+        return [seq(parts[0][0]), "{<<item>> : item \\in #{parts[0][1]}}"] if parts.size == 1
 
         [Type.new(:tuple, false, parts.map(&:first)), parts.map { |_, s| "(#{s})" }.join(" \\X ")]
       when RBS::Types::Record

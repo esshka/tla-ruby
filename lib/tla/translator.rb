@@ -72,7 +72,9 @@ module Tla
       @var_names = @source.ivars.to_h { |name| [name, global(name)] }
       @const_vals = {}
       constants = @source.constants.map { |name, node| constant(name, node) }
-      predicates, actions = @source.methods.values.select(&:public).partition { |m| m.name.end_with?("?") }
+      predicates = @source.invariants
+      readers, actions = (@source.methods.values.select(&:public) - predicates).partition { |m| @source.only_reads?(m) }
+      @notes << "not checked, because they only read state: #{readers.map(&:name).join(', ')}" if readers.any?
       start = @source.constructor ? parameters(@source.constructor) : []
       init = init_text
       actions = actions.map { |m| action(m) }

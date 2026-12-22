@@ -13,10 +13,10 @@ module Tla
 
     def tla = @model.tla
 
-    def check(deadlock: false, limit: Checker::DEFAULT_LIMIT)
+    def check(deadlock: false, limit: Checker::DEFAULT_LIMIT, all: false)
       config = Config.new(init: "Init", next: "Next", invariants: @model.invariants.keys, deadlock: deadlock,
                           constants: { "NIL" => ModelValue.new("NIL") }, skip_stutter: true)
-      Checker.new(Parser.parse(tla), config, limit: limit).run
+      Checker.new(Parser.parse(tla), config, limit: limit, all: all).run
     end
 
     def cfg(deadlock: false)

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "tempfile"
 require "tmpdir"
 require_relative "oracle"
 require_relative "../lib/tla/cli"
@@ -45,6 +46,7 @@ class TestTla < Minitest::Test
     @a.find { |x| x > 100 }
     @a.index { |x| x == 2 }
     @a.index { |x| x == 200 }
+    [@a.index(2), @a.find_index(3), @a.index(77)]
     @a.sum + @a.sum { |x| x + 1 }
     [@a.min, @a.max, [].min]
     @a.any? { |x| x > 3 } || @a.none? { |x| x > 4 }
@@ -93,6 +95,7 @@ class TestTla < Minitest::Test
     @f ? 1 : 2
     @w == "abc" && @w != "abd" && @w.size == 3
     @w + "d"
+    :ab.to_s + @w.to_s == "ababc"
     :a == "a"
     @y == :a
     (1..3).include?(2) && !(1...3).include?(3)
@@ -249,6 +252,23 @@ class TestTla < Minitest::Test
     assert_equal ["rename", [2]], Tla::Program.new(code).check.during
   end
 
+  def test_invariant_comment_selects_the_rules
+    code = <<~RUBY
+      class A
+        def initialize = @on = false
+        def flip = @on = !@on
+        def on? = @on
+        def label = "is " + on?.inspect
+        # @invariant
+        def known? = [true, false].include?(@on)
+      end
+    RUBY
+    program = Tla::Program.new(code)
+    assert_equal ["known"], program.model.invariants.keys
+    assert_match(/not checked.*on\?, label/, program.model.notes.first)
+    assert_equal :ok, program.check.status
+  end
+
   def test_deadlock
     code = "class A\ndef initialize = @n = 0\ndef go\nreturn if @n == 2\n@n += 1\nend\ndef same = @n = @n + 0\nend"
     assert_equal :ok, Tla::Program.new(code).check.status
@@ -292,6 +312,35 @@ class TestTla < Minitest::Test
       assert_match(/counts_every_deposit is false/, out)
     end
     capture_io { assert_equal 1, Tla::CLI.run(["missing.rb"]) }
+  end
+
+  def test_json_output
+    out, = capture_io { assert_equal 12, Tla::CLI.run([File.join(__dir__, "../examples/deposit.rb"), "--json"]) }
+    result = JSON.parse(out)
+    broken = result["broken"].first
+    assert_equal ["invariant", "counts_every_deposit?", 28], [result["status"], *broken.values_at("invariant", "line")]
+    assert_equal ["write(:bob)", 20, "1"], broken["trace"].last.then { |s| [s["step"], s["line"], s["state"]["@balance"]] }
+    assert_equal ["read", "write"], result["steps_run"].keys
+    out, = capture_io { assert_equal 1, Tla::CLI.run(["missing.rb", "--json"]) }
+    assert_equal "bad_input", JSON.parse(out)["status"]
+  end
+
+  def test_all_broken_invariants_in_one_run
+    code = "class A\ndef initialize = @n = 0\ndef go = @n = (@n + 1) % 4\ndef a? = @n < 3\ndef b? = @n < 9\ndef c? = @n < 2\nend"
+    result = Tla::Program.new(code).check(all: true)
+    assert_equal({ "a" => 4, "c" => 3 }, result.failures.transform_values(&:size))
+    assert_equal [:invariant, true, 4], [result.status, result.complete, result.distinct]
+    assert_equal ["c"], Tla::Program.new(code).check.failures.keys
+  end
+
+  def test_action_that_never_runs_gives_a_note
+    Tempfile.create(["idle", ".rb"]) do |file|
+      file.write("@n = 0\ndef go = @n = 1 - @n\ndef never\nreturn if @n < 5\n@n = 9\nend\ndef fine? = @n < 5\n")
+      file.close
+      out, = capture_io { assert_equal 0, Tla::CLI.run([file.path]) }
+      assert_match(/line 3: `never` never ran/, out)
+      refute_match(/`go`/, out)
+    end
   end
 
   LINES = [

@@ -63,14 +63,16 @@ module Tla
   end
   Step = Struct.new(:label, :state)
   # status is :ok, :invariant, :deadlock, :error or :limit.
-  # For :error, `during` is the invariant name or the [action, arguments] that failed.
-  Result = Struct.new(:status, :detail, :during, :trace, :generated, :distinct, :depth, keyword_init: true)
+  # `failures` has the trace to each broken invariant. `complete` is true if the search saw all states.
+  # `fired` counts the steps of each action. For :error, `during` is the invariant name or the [action, arguments] that failed.
+  Result = Struct.new(:status, :detail, :during, :trace, :generated, :distinct, :depth, :fired, :failures, :complete, keyword_init: true)
 
   # Breadth-first search, so the trace to a violation is as short as possible.
   class Checker
     DEFAULT_LIMIT = 1_000_000
 
-    def initialize(spec, config, limit: DEFAULT_LIMIT)
+    # With `all`, the search continues after a broken invariant, to find the other ones.
+    def initialize(spec, config, limit: DEFAULT_LIMIT, all: false)
       missing = spec.constants - config.constants.keys
       raise SyntaxError, "no value for constant #{missing.join(', ')}" unless missing.empty?
 
@@ -81,14 +83,17 @@ module Tla
       @deadlock = config.deadlock
       @skip_stutter = config.skip_stutter
       @limit = limit
+      @all = all
     end
 
     def run
       @origin = {} # state => [previous state, label]
       @depth = {}
       @generated = 0
+      @fired = Hash.new(0)
+      @failures = {}
       @queue = []
-      catch(:stop) { search || result(:ok) }
+      catch(:stop) { search || result(@failures.empty? ? :ok : :invariant, *@failures.first, complete: true) }
     end
 
     private
@@ -106,6 +111,7 @@ module Tla
             next if @skip_stutter && following == state
 
             moves += 1
+            @fired[label&.first] += 1
             visit(following, state, label)
           end
         end
@@ -120,8 +126,11 @@ module Tla
       @origin[state] = [from, label]
       @depth[state] = from ? @depth[from] + 1 : 1
       @invariants.each do |name, test|
-        guard(state, name) { stop(:invariant, name, state) unless test.call(state) }
+        next if @failures.key?(name)
+
+        guard(state, name) { @failures[name] = state unless test.call(state) }
       end
+      stop(:invariant, *@failures.first) if @failures.any? && (!@all || @failures.size == @invariants.size)
       stop(:limit, @limit, nil) if @origin.size >= @limit
       @queue << state
     end
@@ -136,9 +145,10 @@ module Tla
 
     def stop(status, detail, state, during = nil) = throw(:stop, result(status, detail, state, during))
 
-    def result(status, detail = nil, state = nil, during = nil)
+    def result(status, detail = nil, state = nil, during = nil, complete: false)
       Result.new(status: status, detail: detail, during: during, trace: trace(state), generated: @generated,
-                 distinct: @origin.size, depth: @depth.values.max || 0)
+                 distinct: @origin.size, depth: @depth.values.max || 0, fired: @fired,
+                 failures: @failures.transform_values { |s| trace(s) }, complete: complete)
     end
 
     def trace(state)

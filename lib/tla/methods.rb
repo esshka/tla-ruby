@@ -402,6 +402,7 @@ module Tla
       in [:!=, 1] then return bool(equal(object, a).then { |t| t.match?(/\A[^=]+ = [^=]+\z/) ? t.sub(" = ", " # ") : negate(t) })
       in [:nil?, 0] then return bool(object.type.opt ? "#{text} = NIL" : "FALSE")
       in [:freeze | :itself, 0] then return object
+      in [:to_s, 0] if %i[str sym].include?(object.type.base) && !object.type.opt then return Val.of(object.text, Types::STR)
       in [:between?, 2] then return bool("#{Text.p(a.text)} <= #{text} /\\ #{text} <= #{Text.p(args[1].text)}")
       else nil
       end
@@ -557,10 +558,14 @@ module Tla
       else
         return unless ordered && node.block
 
-        found = "MinOf({#{i} \\in #{set} : #{test.()}})"
-        let(:found, Val.of(found, Types::INT.nilable)) { |v| "IF #{Text.p(v.text)} = NIL THEN NIL ELSE #{Text.p(v.text)} - 1" }
-          .then { |t| Val.of(t, Types::INT.nilable) }
+        position("{#{i} \\in #{set} : #{test.()}}")
       end
+    end
+
+    # The Ruby index of the first item, from the set of its TLA+ indexes.
+    def position(indexes)
+      let(:found, Val.of("MinOf(#{indexes})", Types::INT.nilable)) { |v| "IF #{Text.p(v.text)} = NIL THEN NIL ELSE #{Text.p(v.text)} - 1" }
+        .then { |t| Val.of(t, Types::INT.nilable) }
     end
 
     def unordered(element) = Type.new(:unord, false, element)
@@ -595,6 +600,7 @@ module Tla
       case [name, args.size]
       in [:include? | :member?, 1] then bool("#{b} \\in Range(#{object.text})")
       in [:count, 1] then int("Cardinality({#{i = fresh(:i)} \\in DOMAIN #{text} : #{text}[#{i}] = #{b}})")
+      in [:index | :find_index, 1] then position("{#{i = fresh(:i)} \\in DOMAIN #{text} : #{text}[#{i}] = #{b}}")
       in [:+, 1] if %i[seq tuple].include?(a.type.base) then list.("#{text} \\o #{b}", type | Types.seq(a.type.element))
       in [:-, 1] if %i[seq tuple].include?(a.type.base)
         list.("SelectSeq(#{object.text}, LAMBDA #{x = fresh(:x)} : #{x} \\notin Range(#{a.text}))")
