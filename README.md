@@ -1,6 +1,6 @@
 # tla-ruby
 
-Find bugs in Ruby code with [TLA+](https://github.com/tlaplus/tlaplus). The idea comes from [tla-ts](https://github.com/aidenybai/tla-ts).
+Find bugs in Ruby code with [TLA+](https://github.com/tlaplus/tlaplus).
 
 tla-ruby translates a Ruby class to a TLA+ module. Then it tries each action, with each argument, from each state. If a claim is false, it shows the shortest list of calls that breaks it. The checker is written in Ruby, so you do not need Java.
 
@@ -34,13 +34,13 @@ FAIL. small? (examples/counter.rb:7) is false after these steps:
 
 ## How to write a model
 
-| Ruby | Meaning |
-|---|---|
-| `@name` | State. |
-| `initialize`, or top-level code | The first state. |
-| Public method that changes state | An action. |
+| Ruby                                            | Meaning                                      |
+| ----------------------------------------------- | -------------------------------------------- |
+| `@name`                                         | State.                                       |
+| `initialize`, or top-level code                 | The first state.                             |
+| Public method that changes state                | An action.                                   |
 | Public method with a `?` name and no parameters | An invariant. It must be true in each state. |
-| Private method | A helper. |
+| Private method                                  | A helper.                                    |
 
 If your class has `?` methods that are not rules, such as `verified?`, put `# @invariant` above the methods that are rules. Then only those methods are invariants.
 
@@ -55,15 +55,15 @@ Put one class in a file, or use no class. An action with parameters needs an [RB
 def deposit(client, amount)
 ```
 
-| Type | Values |
-|---|---|
-| `:a \| :b`, `1 \| 2` | Each literal |
-| `bool` | `true`, `false` |
-| `Integer` | -3 to 3 |
-| `String` | `""`, `"a"`, `"b"` |
-| `Array[T]` | Each array with 0 to 3 items |
-| `Set[T]`, `Hash[K, V]` | Each subset, each hash |
-| `[A, B]`, `{ on: bool }`, `T?` | Each combination |
+| Type                           | Values                       |
+| ------------------------------ | ---------------------------- |
+| `:a \| :b`, `1 \| 2`           | Each literal                 |
+| `bool`                         | `true`, `false`              |
+| `Integer`                      | -3 to 3                      |
+| `String`                       | `""`, `"a"`, `"b"`           |
+| `Array[T]`                     | Each array with 0 to 3 items |
+| `Set[T]`, `Hash[K, V]`         | Each subset, each hash       |
+| `[A, B]`, `{ on: bool }`, `T?` | Each combination             |
 
 A pass is only for these values.
 
