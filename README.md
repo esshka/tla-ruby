@@ -30,6 +30,7 @@ FAIL. small? (examples/counter.rb:7) is false after these steps:
 ```
 
 `examples/deposit.rb` has a race condition: two clients read and write one balance, and a deposit is lost.
+`examples/worker.rb` has a loop and a `rescue`, and it loses a job.
 
 ## How to write a model
 
@@ -79,8 +80,11 @@ Exit status: 0 no error, 12 invariant is false, 11 deadlock, 75 runtime error su
 
 ## Limits
 
-- Ruby: no `while`, no `each` on a list that changes, no recursion, no `rescue`, no floats, no superclass. The tool stops with the line number if it cannot translate something. It does not skip it.
-- An exception that your code raises with `raise` ends the action. It is not an error. In an invariant it is an error.
+- Ruby: no recursion, no floats, no superclass, no `each` on a hash or a set. The tool stops with the line number if it cannot translate something. It does not skip it.
+- An exception that your code raises with `raise`, and does not rescue, ends the action. It is not an error. In an invariant it is an error.
+- `rescue` can catch your own exceptions, a call on `nil`, a `nil` operand, a division by zero, and `fetch` without the key. Other Ruby errors stop the check, also inside a `rescue`.
+- One call of an action is one step, with all its loops. Use more actions to show that other code can run in between.
+- A loop that does not end is an error. A loop with some thousands of rounds can also give that error.
 - The tool refuses code that keeps one array, hash or set in two variables. Use `.dup`.
 - The order of the items in a hash or a set is not in the model.
 - TLA+: no temporal properties (`<>`, `~>`), no `INSTANCE`, no function definitions `f[x \in S] ==`, no symmetry. Fairness is ignored.
@@ -91,6 +95,7 @@ Exit status: 0 no error, 12 invariant is false, 11 deadlock, 75 runtime error su
 ```
 bundle install
 ruby test/test_tla.rb
+ruby test/test_loops.rb
 FUZZ_SEED=7 FUZZ_RUNS=1500 ruby test/test_tla.rb -n /random/
 ```
 

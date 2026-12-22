@@ -43,7 +43,7 @@ module Tla
 
     def to_s
       name = { nil => "nil", int: "Integer", bool: "bool", str: "String", sym: "Symbol", seq: "Array", set: "Set",
-               hash: "Hash", rec: "Hash", unord: "list without order", tuple: "Array" }[base]
+               hash: "Hash", rec: "Hash", unord: "list without order", tuple: "Array", exc: "exception" }[base]
       opt && base ? "#{name}?" : name
     end
   end

@@ -8,7 +8,7 @@ module Tla
   # Finds the state, the methods and the constants of a Ruby file.
   # The model is the single class in the file, or the top level if there is no class.
   class Source
-    attr_reader :name, :setup, :constructor, :methods, :constants, :readers, :aliases, :ivars
+    attr_reader :name, :setup, :constructor, :methods, :constants, :readers, :aliases, :ivars, :exceptions
 
     def initialize(code, name)
       @name = name
@@ -22,6 +22,7 @@ module Tla
       @methods = {}
       @constants = {}
       @readers = []
+      @exceptions = {}
       @setup = []
       @aliases = code.scan(/^\s*#\s*@rbs!\s*type\s+(\w+)\s*=\s*(.+?)\s*$/).to_h { |n, t| [n.to_sym, t] }
       @ivars = []
@@ -35,9 +36,10 @@ module Tla
 
     def model(body)
       constants = body.body.grep(Prism::ConstantWriteNode)
-      holders = body.body.select { |n| n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode) }
+      holders = body.body.reject { |n| exception?(n) }.select { |n| n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode) }
       return body if holders.empty?
 
+      body.body.each { |n| read_exception(n) if exception?(n) }
       fail!("put one class in the file. The second one is here", holders[1]) if holders.size > 1
 
       holder = holders[0]
@@ -47,13 +49,30 @@ module Tla
       holder.body ? model(holder.body) : fail!("the class is empty", holder)
     end
 
-    def read_constants(nodes) = nodes.each { |n| @constants[n.name] = n.value }
+    def read_constants(nodes) = nodes.each { |n| exception?(n) ? read_exception(n) : @constants[n.name] = n.value }
+
+    # `class Closed < StandardError; end` or `Closed = Class.new(StandardError)`
+    def exception?(node)
+      case node
+      when Prism::ClassNode then !node.superclass.nil? && node.body.nil?
+      when Prism::ConstantWriteNode
+        call = node.value
+        call.is_a?(Prism::CallNode) && call.name == :new && call.receiver.is_a?(Prism::ConstantReadNode) && call.receiver.name == :Class
+      end
+    end
+
+    def read_exception(node)
+      parent = node.is_a?(Prism::ClassNode) ? node.superclass : node.value.arguments&.arguments&.first
+      fail!("write the parent class of this exception", node) unless parent.respond_to?(:name)
+      @exceptions[node.name.to_s] = parent.name.to_s
+    end
 
     def read(body)
       visible = true
       body.body.each do |node|
         case node
         when Prism::DefNode then add(node, visible)
+        when ->(n) { exception?(n) } then read_exception(node)
         when Prism::ConstantWriteNode then read_constants([node])
         when Prism::CallNode
           if node.receiver.nil? && %i[private protected public].include?(node.name)

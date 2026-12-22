@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-%w[parser runtime compiler checker types source text expressions methods translator].each { |f| require_relative "tla/#{f}" }
+%w[parser runtime compiler checker types source text expressions exceptions methods loops translator].each { |f| require_relative "tla/#{f}" }
 
 module Tla
   # The TLA+ model of a Ruby file, ready to check.

@@ -274,7 +274,7 @@ class TestTla < Minitest::Test
 
   def test_errors_name_the_line
     { "class A\ndef initialize = @n = 0\ndef go(x) = @n = x\nend" => [3, /needs parameter types/],
-      "class A\ndef initialize = @n = 0\ndef go\nwhile true\nend\n@n = 1\nend\nend" => [4, /while/],
+      "class A\ndef initialize = @n = 0\ndef go\n@n = 1.5\nend\nend" => [4, /float/],
       "class A\ndef initialize = @n = 0\ndef go = @n = \"x\"\nend" => [nil, /Integer or String/],
       "class A\ndef initialize = @n = 0\ndef go = @n = 1\ndef ok?\n@n = 2\ntrue\nend\nend" => [4, /only read/] }.each do |code, (line, message)|
       error = assert_raises(Tla::Unsupported, code) { Tla::Program.new(code) }
@@ -302,7 +302,15 @@ class TestTla < Minitest::Test
     "@o = @o ? nil : X", "@o ||= X", "@n = @o if @o", "t = @n\n@n = X\n@a = [t]", "@a, @s = [@n], Set[X]", "bump(X)",
     "raise \"no\" if @n == X", "@n = @a[X] || 0", "@n = pick(@a)", "@n = @o + 1", "@n = @a[0] + X", "@s.clear if @a.empty?",
     "case @n\nwhen 0 then @n = X\nwhen 1, 2 then @a = []\nelse return\nend", "@a[0] = X unless @a.empty?", "@a[X] = 1",
-    "[1, 2].each { |i| @s << i if @n == i }", "if @s.include?(X)\n@n = 0\nelsif @o\n@o = nil\nelse\n@n = 1\nend"
+    "[1, 2].each { |i| @s << i if @n == i }", "@a.pop while @a.size > X",
+    "@a.each { |e| @n = e if e > @n }", "@a.each { |e| return if e == X\n@s << e }", "X.times { |i| @h[p] = i }", "stop(X)",
+    "i = 0\nuntil i >= @n\ni += 1\nnext if i == X\nbreak if @s.include?(i)\n@s << i\nend", "@n = total(@a) % 4",
+    "begin\n@n = 4 / @n\nrescue ZeroDivisionError\n@n = X\nend", "@n = (@o + 1 rescue X)",
+    "begin\nstop(X)\n@a = []\nrescue Halt => e\n@n = X\nensure\n@s.delete(X)\nend",
+    "begin\nstop(@n)\n@n = 1\nrescue Halt\n@n = 0\nretry if @a.include?(X) && @a.pop\nend",
+    "t = 0\nwhile t < X\nt += 1\nif t == @n\n@o = t\nelse\n@h.delete(:k)\nend\nend",
+    "begin\n@n = @h.fetch(p)\nrescue KeyError, NoMethodError\n@h[p] = X\nreturn\nelse\n@h = {}\nend",
+    "if @s.include?(X)\n@n = 0\nelsif @o\n@o = nil\nelse\n@n = 1\nend"
   ].freeze
   CLAIMS = ["@n < 4", "@a.size < 3", "@s.size <= 2 || @n != 3", "@o.nil? || @o < 3", "@a.uniq.size == @a.size", "@h.size < 2 || @n < 3"].freeze
 
@@ -311,6 +319,7 @@ class TestTla < Minitest::Test
     actions = Array.new(3) { |i| "#: (:j | :k) -> void\ndef act#{i}(p)\n#{Array.new(random.rand(1..4)) { pick.() }.join("\n")}\nend" }
     <<~RUBY
       class Fuzz
+        class Halt < StandardError; end
         def initialize
           @n = 0
           @a = []
@@ -324,6 +333,14 @@ class TestTla < Minitest::Test
         def bump(by)
           return if @n > 2
           @n += by
+        end
+        def stop(x)
+          raise Halt if x == @n
+        end
+        def total(list)
+          sum = 0
+          list.each { |x| sum += x }
+          sum
         end
         def pick(list)
           return 0 if list.empty?

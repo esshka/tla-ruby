@@ -6,6 +6,8 @@ require_relative "../lib/tla"
 # Finds all states of a class by running its real Ruby code. It uses the translator only for the list of
 # actions and their argument sets, so a wrong translation of a method body gives a different result.
 module Oracle
+  RUNTIME_ERRORS = [NoMethodError, TypeError, ArgumentError, IndexError, KeyError, ZeroDivisionError, FrozenError].freeze
+
   module_function
 
   def run(code, limit:) = catch(:done) { explore(code, limit) }
@@ -34,15 +36,16 @@ module Oracle
           Marshal.load(dump).each { |n, v| object.instance_variable_set(n, v) }
           begin
             object.public_send(name, *args)
-          rescue RuntimeError => e
-            raise if e.is_a?(FrozenError)
+          rescue StandardError => e
+            # An exception that the model raises itself only ends the action.
+            raise if RUNTIME_ERRORS.include?(e.class)
           end
           visit.(object)
         end
       end
     end
     [:ok, seen.size]
-  rescue NoMethodError, TypeError, ArgumentError, IndexError, ZeroDivisionError
+  rescue *RUNTIME_ERRORS
     [:error, nil]
   end
 

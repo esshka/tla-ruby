@@ -309,7 +309,7 @@ module Tla
           body = value(d.body, st)
           level(d.body) == 2 ? "-> { #{body} }" : "lazy { #{body} }"
         else
-          scoped(d.params.to_h { |p, _| [p, :value] }) do
+          scoped(d.params.to_h { |p, _| [p, :value] }.merge(d.name => :op)) do
             "->(#{d.params.map { |p, _| "v_#{p}" }.join(', ')}) { #{value(d.body, st)} }"
           end
         end

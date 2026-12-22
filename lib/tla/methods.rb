@@ -57,17 +57,17 @@ module Tla
       return own_call(node, args, env, &k) if receiver.nil? || receiver.is_a?(Prism::SelfNode)
       return constant_call(node, args, env, &k) if receiver.is_a?(Prism::ConstantReadNode) && !@const_vals.key?(receiver.name)
       return condition(receiver, env) { |c, e| k.(bool(negate(c)), e) } if name == :!
-      return each(node, args, env, &k) if %i[each times each_with_index].include?(name)
+      return each(node, args, env, &k) if %i[each times each_with_index upto].include?(name)
       return set_item(node, args, env, &k) if name == :[]=
       return mutate(node, args, env, &k) if MUTATORS.include?(name)
 
       ev_all([receiver, *args], env) do |(object, *values), e|
-        next k.(send_to(object, name, values, node, e), e) unless node.safe_navigation? && object.type.opt
+        next checked(object, name, values, node, e) { |o, vals| k.(send_to(o, name, vals, node, e), e) } unless node.safe_navigation? && object.type.opt
 
         let(:object, object) do |o|
           solid = o.with(type: o.type.solid)
           branch(node, e, k) do |e2, k2|
-            choose("#{Text.p(o.text)} = NIL", k2.(self.class::NIL_VAL, e2), k2.(send_to(solid, name, values, node, e2), e2))
+            choose("#{Text.p(o.text)} = NIL", k2.(nil_val, e2), checked(solid, name, values, node, e2) { |s, vals| k2.(send_to(s, name, vals, node, e2), e2) })
           end
         end
       end
@@ -81,12 +81,11 @@ module Tla
         k.(read_ivar(name, env), env)
       elsif OUTPUT.include?(name)
         ev_all(args, env) do |vals, e|
-          vals.reverse.reduce(-> { k.(self.class::NIL_VAL, e) }) { |rest, v| Text.risky?(v.text) ? -> { force(v, &rest) } : rest }.call
+          vals.reverse.reduce(-> { k.(nil_val, e) }) { |rest, v| Text.risky?(v.text) ? -> { force(v, &rest) } : rest }.call
         end
       elsif name == :raise
-        text = args.reverse.find { |a| a.is_a?(Prism::StringNode) }&.unescaped || args[0]&.slice || "RuntimeError"
-        env.jumps[:rse].(Val.of(Text.quote(text), Types::STR), env)
-      elsif name == :loop then fail!("loop is not supported", node)
+        raise_exception(node, args, env)
+      elsif name == :loop then endless_loop(node, env, &k)
       else fail!("method `#{name}` is not defined in this file", node)
       end
     end
@@ -102,8 +101,9 @@ module Tla
       names, defaults = helper_parameters(method, positional, keywords, node)
       ev_all([*positional, *keywords.values], env) do |vals, e|
         given = names.zip(vals).to_h
-        finish = ->(v, e2) { k.(v, e2.with(locals: e.locals, jumps: e.jumps, stack: e.stack)) }
-        inner = e.with(locals: {}, jumps: { ret: finish, rse: e.jumps[:rse] }, stack: [*e.stack, method.name])
+        back = ->(e2) { e2.with(locals: e.locals, jumps: e.jumps, stack: e.stack, rescues: e.rescues) }
+        finish = ->(v, e2) { k.(v, back.(e2)) }
+        inner = e.with(locals: {}, jumps: { ret: finish, rse: ->(v, e2) { e.jumps[:rse].(v, back.(e2)) } }, stack: [*e.stack, method.name])
         bind = lambda do |rest, e2|
           next ev(method.node.body, e2, &finish) if rest.empty?
 
@@ -160,26 +160,30 @@ module Tla
       Val.of("{#{vals.map(&:text).join(', ')}}", Types.set(vals.map(&:type).reduce(Types::NONE, :|)))
     end
 
-    # A loop over a list that is known now becomes one copy of the block for each item.
+    # A short list that is known now becomes one copy of the block for each item. The copies of an `if` in the
+    # block multiply, so a longer list becomes a loop.
     def each(node, args, env, &k)
-      fail!("each needs a block", node) unless node.block.is_a?(Prism::BlockNode) && args.empty?
+      fail!("each needs a block", node) unless node.block.is_a?(Prism::BlockNode) && args.size == (node.name == :upto ? 1 : 0)
       items = known_items(node)
-      unless items
-        fail!("`#{node.name}` works only on a list that is written in the file, such as a constant. " \
-              "Use map, select, sum, any? or all?", node)
-      end
+      return each_in_list(node, args, env, &k) unless items && items.size <= 3
+
       outer = env
-      restore = ->(e) { e.with(jumps: outer.jumps, locals: e.locals.slice(*outer.locals.keys)) }
-      finish = ->(e) { k.(self.class::NIL_VAL, restore.(e)) }
       names = block_names(node.block)
+      restore = lambda do |e|
+        e.with(jumps: outer.jumps, rescues: outer.rescues, locals: e.locals.slice(*outer.locals.keys).merge(outer.locals.slice(*names)))
+      end
+      finish = ->(e, v = no_result(node.name)) { k.(v, restore.(e)) }
       run = lambda do |i, e|
         next finish.(e) if i == items.size
 
-        following = ->(_, e2) { run.(i + 1, restore.(e2)) }
-        inner = e.with(jumps: outer.jumps.merge(nxt: following, brk: ->(_, e2) { finish.(e2) }))
+        following = lambda do |v, e2|
+          Text.risky?(v.text) ? force(v) { run.(i + 1, restore.(e2)) } : run.(i + 1, restore.(e2))
+        end
+        inner = e.with(jumps: outer.jumps.merge(nxt: following, brk: ->(v, e2) { finish.(e2, v) },
+                                                 rse: ->(v, e2) { outer.jumps[:rse].(v, restore.(e2)) }))
         ev(items[i], inner) do |v, e2|
-          values = node.name == :each_with_index ? [v, int(i.to_s)] : [v]
-          e3 = names.zip(values).reduce(e2) { |acc, (n, val)| n ? acc.local(n, val || self.class::NIL_VAL) : acc }
+          values = spread_items(names, node.name == :each_with_index ? [v, int(i.to_s)] : [v], node)
+          e3 = names.zip(values).reduce(e2) { |acc, (n, val)| n ? acc.local(n, val || nil_val) : acc }
           ev(node.block.body, e3, &following)
         end
       end
@@ -189,6 +193,8 @@ module Tla
     def known_items(node)
       list = strip(node.receiver)
       list = strip(@source.constants[list.name]) if list.is_a?(Prism::ConstantReadNode) && @source.constants.key?(list.name)
+      return if node.name == :upto
+
       if node.name == :times
         return unless list.is_a?(Prism::IntegerNode)
 
@@ -232,7 +238,7 @@ module Tla
         return send_to(items[0], symbol.unescaped.to_sym, [], node, env)
       end
       names = block_names(block)
-      items = names.each_index.map { |i| index(items[0], int(i.to_s), node) } if names.size > 1 && items.size == 1
+      items = spread_items(names, items, node)
       if names.size == 1 && items.size == 2
         items = [Val.of("<<#{items.map(&:text).join(', ')}>>", Type.new(:tuple, false, items.map(&:type)))]
       end
@@ -240,6 +246,13 @@ module Tla
       capture(inner, scoped: true) do |e, finish|
         ev(block.body, e.with(jumps: e.jumps.merge(nxt: finish)), &finish)
       end
+    end
+
+    # |a, b| takes the parts of one item.
+    def spread_items(names, items, node)
+      return items unless names.size > 1 && items.size == 1
+
+      names.each_index.map { |i| index(items[0], int(i.to_s), node) }
     end
 
     def test_block(node, items, env) = truthy(yield_to(node, items, env))
@@ -268,7 +281,7 @@ module Tla
       return [Val.of("Assert(FALSE, #{Text.quote("nil has no method #{name}")})", Types::NONE)] unless old.type.base
       if SELECT.key?(name)
         # Ruby returns nil from these if nothing changed. The check fails if the program uses that result.
-        result = Val.of("Assert(FALSE, #{Text.quote("the result of #{name} is not supported")})", Types::NONE) if name.end_with?("!")
+        result = no_result(name) if name.end_with?("!")
         return [select(old, node, env, SELECT[name]), result]
       end
 
@@ -305,6 +318,8 @@ module Tla
       else unknown(old, name, node)
       end
     end
+
+    def no_result(name) = Val.of("Assert(FALSE, #{Text.quote("the result of #{name} is not supported")})", Types::NONE)
 
     def as_hash(type) = type.base == :rec ? Types.hash(type.key, type.element) : type
 
@@ -379,8 +394,6 @@ module Tla
       a.type.opt && b.type.opt ? "#{Text.p(a.text)} = NIL /\\ #{Text.p(b.text)} = NIL" : "FALSE"
     end
 
-    def operate(object, name, val, node) = send_to(object, name, [val], node, nil)
-
     def send_to(object, name, args, node, env)
       a = args[0]
       text = Text.p(object.text)
@@ -394,6 +407,10 @@ module Tla
       end
       # The call fails in Ruby if the program gets here, and it must also fail in the check.
       return Val.of("Assert(FALSE, #{Text.quote("nil has no method #{name}")})", Types::NONE) unless object.type.base
+      if object.type.base == :exc && name == :message
+        fail!("the text of this message is not in the model", node) unless object.type.arg[1]
+        return Val.of(object.text, Types::STR)
+      end
 
       val =
         case object.type.base

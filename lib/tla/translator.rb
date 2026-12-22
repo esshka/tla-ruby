@@ -11,7 +11,8 @@ module Tla
     def with(**changes) = self.class.new(*to_h.merge(changes).values)
   end
 
-  Env = Struct.new(:locals, :ivars, :jumps, :versions, :stack) do
+  # rescues has the class names of each rescue around the code.
+  Env = Struct.new(:locals, :ivars, :jumps, :versions, :stack, :rescues) do
     def with(**changes) = self.class.new(*to_h.merge(changes).values)
     def local(name, val) = with(locals: locals.merge(name => val))
     def ivar(name, val) = with(ivars: ivars.merge(name => val))
@@ -30,6 +31,8 @@ module Tla
   class Translator
     include Expressions
     include Methods
+    include Exceptions
+    include Loops
 
     MAX_PASSES = 30
     NIL_VAL = Val.of("NIL", Types::NIL)
@@ -63,6 +66,7 @@ module Tla
       @names = Set.new
       @impure = {}.compare_by_identity
       @flat = 0
+      @clock = 0
       @notes = []
       @shallow = @nested = nil
       @var_names = @source.ivars.to_h { |name| [name, global(name)] }
@@ -91,11 +95,13 @@ module Tla
       (1..).each { |i| return "#{text}_#{i}" unless taken.include?("#{text}_#{i}") }
     end
 
+    def nil_val = NIL_VAL
+    def tick = @clock += 1
     def indent(text) = text.gsub("\n", "\n  ")
     def done(text) = text.delete("\x01\x02")
 
     def start_env(ivars)
-      Env.new({}, ivars, { ret: PURE, rse: PURE }, Hash.new([0, 0]), [])
+      Env.new({}, ivars, { ret: PURE, rse: PURE }, Hash.new([0, 0]), [], [])
     end
 
     def state_env
@@ -116,7 +122,7 @@ module Tla
       @names = Set.new
       env = start_env(@types.to_h { |name, _| [name, NIL_VAL] })
       finish = lambda do |v, e|
-        next force(v) { finish.(self.class::NIL_VAL, e) } if Text.risky?(v.text)
+        next force(v) { finish.(nil_val, e) } if Text.risky?(v.text)
 
         settle(e)
         Text.bullets(e.ivars.map { |name, v| "#{@var_names[name]} = #{Text.right(v.text)}" })
@@ -135,7 +141,7 @@ module Tla
       name = global(method.name)
       changes = false
       finish = lambda do |v, e|
-        next force(v) { finish.(self.class::NIL_VAL, e) } if Text.risky?(v.text)
+        next force(v) { finish.(nil_val, e) } if Text.risky?(v.text)
 
         settle(e)
         same, changed = e.ivars.partition { |var, v| v.text == @var_names[var] }

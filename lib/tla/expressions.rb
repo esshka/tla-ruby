@@ -50,7 +50,7 @@ module Tla
     end
 
     def sequence(nodes, env, &k)
-      return k.(self.class::NIL_VAL, env) if nodes.empty?
+      return k.(nil_val, env) if nodes.empty?
 
       head, *tail = nodes
       ev(head, env) do |v, e|
@@ -137,12 +137,16 @@ module Tla
 
     def ev(node, env, &k)
       case node
-      when nil, Prism::NilNode then k.(self.class::NIL_VAL, env)
+      when nil, Prism::NilNode then k.(nil_val, env)
       when Prism::StatementsNode then sequence(node.body, env, &k)
       when Prism::ParenthesesNode then ev(node.body, env, &k)
       when Prism::BeginNode
-        fail!("rescue and ensure are not supported", node) if node.rescue_clause || node.ensure_clause
-        ev(node.statements, env, &k)
+        protected = node.rescue_clause || node.ensure_clause
+        protected ? branch(node, env, k) { |e, k2| begin_rescue(node, e, k2) } : ev(node.statements, env, &k)
+      when Prism::RescueModifierNode
+        branch(node, env, k) { |e, k2| protect(node, e, k2, [[["StandardError"], nil, node.rescue_expression]], node.expression, nil) }
+      when Prism::RetryNode then env.jumps[:rty].(nil_val, env)
+      when Prism::WhileNode, Prism::UntilNode then while_loop(node, env, &k)
       when Prism::IntegerNode then k.(Val.of(node.value.to_s, Types::INT), env)
       when Prism::TrueNode then k.(bool("TRUE"), env)
       when Prism::FalseNode then k.(bool("FALSE"), env)
@@ -190,7 +194,8 @@ module Tla
     end
 
     def read_local(name, env, node)
-      val = env.locals[name] or return self.class::NIL_VAL
+      val = env.locals[name] or return nil_val
+      fail!("`#{name}` gets its first value inside a loop. Give it a value before the loop", node) if val == :unset
       stale = val.top.find { |root, version| env.versions[root] != version } ||
               val.elems.find { |root, version| env.versions[root][1] != version[1] }
       fail!("`#{name}` points into @#{stale[0]}, which changed after `#{name}` was set. Copy it first with .dup", node) if stale
@@ -213,7 +218,7 @@ module Tla
             next k2.(bool(logic(node, l.text, right)), e)
           end
           let(:left, l) do |left|
-            kept = left.type.base == :bool || !and_node ? left : self.class::NIL_VAL
+            kept = left.type.base == :bool || !and_node ? left : nil_val
             kept = kept.with(type: kept.type.solid) unless and_node
             stay = -> { k2.(kept, e) }
             go = -> { ev(node.right, e, &k2) }
@@ -325,8 +330,8 @@ module Tla
       when Prism::MultiWriteNode
         fail!("this form of multiple assignment is not supported", node) if node.rest || node.rights.any?
         spread(node, env) do |vals, e|
-          node.lefts.zip(vals).reduce(->(e2) { k.(self.class::NIL_VAL, e2) }) do |rest, (target, v)|
-            ->(e2) { assign(target, v || self.class::NIL_VAL, e2) { |_, e3| rest.(e3) } }
+          node.lefts.zip(vals).reduce(->(e2) { k.(nil_val, e2) }) do |rest, (target, v)|
+            ->(e2) { assign(target, v || nil_val, e2) { |_, e3| rest.(e3) } }
           end.call(e)
         end
       when Prism::LocalVariableOperatorWriteNode, Prism::InstanceVariableOperatorWriteNode, Prism::IndexOperatorWriteNode
@@ -334,7 +339,9 @@ module Tla
           old = target.(e)
           pure!(node.value, e) if node.is_a?(Prism::IndexOperatorWriteNode)
           ev(node.value, e) do |v, e2|
-            operate(old, node.binary_operator, v, node).then { |r| assign(node, r, e2, &k) }
+            checked(old, node.binary_operator, [v], node, e2) do |o, args|
+              assign(node, send_to(o, node.binary_operator, args, node, nil), e2, &k)
+            end
           end
         end
       when Prism::LocalVariableOrWriteNode, Prism::InstanceVariableOrWriteNode, Prism::IndexOrWriteNode
@@ -414,13 +421,13 @@ module Tla
 
     def assign_ivar(target, val, env, source, in_place, depth, &k)
       name = target.name.to_s.delete_prefix("@").to_sym
+      fail!("an exception in an instance variable is not supported", target) if val.type.base == :exc
       unless in_place
         owned!(val, target) unless val.top.keys == [name]
         @shallow ||= target.location.start_line if (val.elems.keys - [name]).any?
       end
       if in_place
-        any, nested = env.versions[name]
-        env = env.with(versions: env.versions.merge(name => [any + 1, depth.positive? ? nested + 1 : nested]))
+        env = env.with(versions: env.versions.merge(name => [tick, depth.positive? ? tick : env.versions[name][1]]))
         @nested ||= target.location.start_line if depth.positive?
       end
       let(name, val.with(top: {}, elems: {})) do |v|

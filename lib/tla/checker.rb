@@ -131,7 +131,7 @@ module Tla
     rescue EvalError => e
       stop(:error, e.message, state, during || @compiler.label)
     rescue SystemStackError
-      stop(:error, "the recursion is too deep", state, during || @compiler.label)
+      stop(:error, "a loop or a recursion does not end", state, during || @compiler.label)
     end
 
     def stop(status, detail, state, during = nil) = throw(:stop, result(status, detail, state, during))
